@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moxa Network Probe — Panel Local</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">Moxa Network Probe</div>
+        <div class="brand-sub" id="brand-version">v0.3.0 • Solo lectura</div>
+      </div>
+      <nav class="nav" aria-label="Secciones principales">
+        <button type="button" class="nav-btn active" data-section="summary">Resumen</button>
+        <button type="button" class="nav-btn" data-section="devices">Dispositivos</button>
+        <button type="button" class="nav-btn" data-section="interfaces">Interfaces</button>
+        <button type="button" class="nav-btn" data-section="history">Historial</button>
+        <button type="button" class="nav-btn" data-section="events">Eventos</button>
+        <button type="button" class="nav-btn" data-section="config">Configuración</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="status-line">
+          <span class="dot" id="conn-dot"></span>
+          <span id="conn-text">Conectando...</span>
+        </div>
+        <div class="meta-line" id="sidebar-host">Host: —</div>
+        <div class="meta-line" id="sidebar-updated">Última muestra: —</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <h1 id="section-title">Resumen del sistema</h1>
+        <div class="topbar-badges">
+          <span class="pill" id="pill-system-state">Inicializando</span>
+          <span class="pill pill-muted" id="pill-stale" hidden>Datos desactualizados</span>
+        </div>
+      </header>
+
+      <div class="alert-banner" id="error-banner" hidden></div>
+
+      <!-- Resumen -->
+      <section class="panel active" id="section-summary">
+        <div class="grid-cards">
+          <div class="card">
+            <div class="card-label">CPU</div>
+            <div class="card-value" id="sum-cpu">—</div>
+            <div class="card-sub" id="sum-cpu-sub">Esperando muestra</div>
+          </div>
+          <div class="card">
+            <div class="card-label">Memoria RAM</div>
+            <div class="card-value" id="sum-mem">—</div>
+            <div class="card-sub" id="sum-mem-sub">—</div>
+          </div>
+          <div class="card">
+            <div class="card-label">Almacenamiento</div>
+            <div class="card-value" id="sum-storage">—</div>
+            <div class="card-sub" id="sum-storage-sub">—</div>
+          </div>
+          <div class="card">
+            <div class="card-label">Uptime y carga</div>
+            <div class="card-value" id="sum-uptime">—</div>
+            <div class="card-sub" id="sum-load">Carga: —</div>
+          </div>
+          <div class="card">
+            <div class="card-label">Dispositivos activos</div>
+            <div class="card-value" id="sum-devices">—</div>
+            <div class="card-sub" id="sum-devices-sub">Disponibles / habilitados</div>
+          </div>
+          <div class="card">
+            <div class="card-label">Servicios TCP</div>
+            <div class="card-value" id="sum-services">—</div>
+            <div class="card-sub" id="sum-services-sub">Disponibles / configurados</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Estado general</h2>
+            <span class="muted" id="sum-sample-meta">—</span>
+          </div>
+          <div class="kv-grid" id="sum-meta-grid"></div>
+        </div>
+      </section>
+
+      <!-- Dispositivos -->
+      <section class="panel" id="section-devices">
+        <div class="card">
+          <div class="card-header">
+            <h2>Dispositivos registrados y servicios TCP</h2>
+            <div class="legend">
+              <span class="badge badge-ok">Disponible</span>
+              <span class="badge badge-down">No disponible</span>
+              <span class="badge badge-err">Error</span>
+              <span class="badge badge-nodata">Sin datos</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Dispositivo</th>
+                  <th>IP</th>
+                  <th>Estado</th>
+                  <th>ICMP</th>
+                  <th>Pérdida / RTT prom.</th>
+                  <th>Servicios TCP</th>
+                  <th>Última comprobación (UTC)</th>
+                </tr>
+              </thead>
+              <tbody id="devices-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Interfaces -->
+      <section class="panel" id="section-interfaces">
+        <div class="card">
+          <div class="card-header">
+            <h2>Interfaces Ethernet locales</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Interfaz</th>
+                  <th>Estado / Enlace</th>
+                  <th>RX actual</th>
+                  <th>TX actual</th>
+                  <th>Acumulado RX / TX</th>
+                  <th>Errores (RX/TX)</th>
+                  <th>Descartes (RX/TX)</th>
+                </tr>
+              </thead>
+              <tbody id="interfaces-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Histórico por interfaz</h2>
+            <div class="controls">
+              <label for="iface-select">Interfaz</label>
+              <select id="iface-select"></select>
+              <div class="range-group" id="iface-range-group">
+                <button type="button" class="range-btn active" data-range="15m">15m</button>
+                <button type="button" class="range-btn" data-range="1h">1h</button>
+                <button type="button" class="range-btn" data-range="24h">24h</button>
+              </div>
+            </div>
+          </div>
+          <div class="chart-box">
+            <canvas id="chart-iface-detail" width="760" height="220"></canvas>
+            <div class="chart-empty" id="empty-iface-detail" hidden>Sin datos históricos disponibles</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Historial -->
+      <section class="panel" id="section-history">
+        <div class="card">
+          <div class="card-header">
+            <h2>Métricas históricas</h2>
+            <div class="controls">
+              <span class="muted" id="history-meta">—</span>
+              <div class="range-group" id="history-range-group">
+                <button type="button" class="range-btn active" data-range="15m">15m</button>
+                <button type="button" class="range-btn" data-range="1h">1h</button>
+                <button type="button" class="range-btn" data-range="24h">24h</button>
+              </div>
+            </div>
+          </div>
+          <div class="charts-grid">
+            <div class="chart-card">
+              <div class="chart-title">CPU (%)</div>
+              <div class="chart-box">
+                <canvas id="chart-cpu" width="460" height="190"></canvas>
+                <div class="chart-empty" id="empty-cpu" hidden>Sin datos en el rango</div>
+              </div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-title">Memoria RAM (%)</div>
+              <div class="chart-box">
+                <canvas id="chart-mem" width="460" height="190"></canvas>
+                <div class="chart-empty" id="empty-mem" hidden>Sin datos en el rango</div>
+              </div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-title">Tráfico de red agregado (KB/s)</div>
+              <div class="chart-box">
+                <canvas id="chart-net" width="460" height="190"></canvas>
+                <div class="chart-empty" id="empty-net" hidden>Sin datos en el rango</div>
+              </div>
+            </div>
+            <div class="chart-card">
+              <div class="chart-title">Latencia ICMP promedio (ms)</div>
+              <div class="chart-box">
+                <canvas id="chart-icmp" width="460" height="190"></canvas>
+                <div class="chart-empty" id="empty-icmp" hidden>Sin datos en el rango</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Eventos -->
+      <section class="panel" id="section-events">
+        <div class="card">
+          <div class="card-header">
+            <h2>Eventos de conectividad y alertas</h2>
+            <div class="controls">
+              <label for="events-limit">Límite</label>
+              <select id="events-limit">
+                <option value="20">20</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha (UTC)</th>
+                  <th>Severidad</th>
+                  <th>Dispositivo</th>
+                  <th>Servicio</th>
+                  <th>Mensaje</th>
+                </tr>
+              </thead>
+              <tbody id="events-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Configuración -->
+      <section class="panel" id="section-config">
+        <div class="card">
+          <div class="card-header">
+            <h2>Parámetros operativos (solo lectura)</h2>
+          </div>
+          <div class="kv-grid" id="config-grid"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

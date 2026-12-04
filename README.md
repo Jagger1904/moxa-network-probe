@@ -100,7 +100,9 @@ Proyecto experimental en desarrollo.
 
 La versión **v0.1.0 (monitoreo local)** ha sido validada sobre hardware real **MOXA UC-8162** (Debian 7.8, Linux 3.2, Python 2.7.3) en pruebas de corta duración sin privilegios `root`. Ver resultados en [docs/VALIDATION_V0.1.md](docs/VALIDATION_V0.1.md).
 
-La versión **v0.2.0 (monitoreo activo ICMP/TCP, alertas y persistencia SQLite)** está implementada y probada con pruebas unitarias en escritorio, pendiente de validación sobre el hardware objetivo. Ver guía de ejecución y configuración en [docs/USAGE.md](docs/USAGE.md).
+La versión **v0.2.0 (monitoreo activo ICMP/TCP, alertas y persistencia SQLite)** está implementada y probada con pruebas unitarias en escritorio, pendiente de validación sobre el hardware objetivo.
+
+La versión **v0.3.0 (servidor HTTP integrado en loopback, API REST y dashboard web minimalista)** está implementada y probada en escritorio, pendiente de validación sobre el hardware objetivo. El acceso recomendado es mediante túnel SSH y la autenticación propia se mantiene aplazada hasta contar con primitivas criptográficas seguras o aprobación explícita. Ver guía de uso y despliegue en [docs/USAGE.md](docs/USAGE.md).
 
 No está destinado a entornos de producción ni a exposición directa a Internet. La plataforma objetivo utiliza software sin soporte de seguridad vigente.
 

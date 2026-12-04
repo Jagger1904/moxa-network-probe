@@ -114,7 +114,7 @@ class TestActiveMonitoringV02(unittest.TestCase):
         self.assertFalse(res["internal_error"])
         self.assertEqual(captured["kwargs"]["shell"], False)
         self.assertEqual(captured["kwargs"]["env"]["LC_ALL"], "C")
-        self.assertEqual(captured["cmd"], ["ping", "-n", "-c", "2", "-W", "2", "192.0.2.10"])
+        self.assertEqual(captured["cmd"], ["ping", "-n", "-q", "-c", "2", "-W", "2", "192.0.2.10"])
 
         # Partial loss is still reachable
         icmp_partial = IcmpCollector(
@@ -178,6 +178,31 @@ class TestActiveMonitoringV02(unittest.TestCase):
         self.assertFalse(res_unk["reachable"])
         self.assertEqual(res_unk["status"], "unknown")
         self.assertTrue(res_unk["internal_error"])
+
+    def test_scheduler_cancels_and_reaps_running_ping(self):
+        started = threading.Event()
+
+        class RunningPing(_FakeProcess):
+            def poll(self):
+                started.set()
+                return -9 if self.killed else None
+
+        proc = RunningPing([], None)
+        collector = IcmpCollector(popen_fn=lambda *args, **kwargs: proc)
+        scheduler = ActiveCheckScheduler(
+            devices=[{"id": "fixture", "name": "Fixture", "ip": "192.0.2.1"}],
+            icmp_collector=collector, tcp_collector=TcpCollector(),
+        )
+        scheduler.start()
+        try:
+            scheduler.maybe_schedule()
+            self.assertTrue(started.wait(1.0))
+        finally:
+            scheduler.stop(timeout=2.0)
+        self.assertTrue(proc.terminated)
+        self.assertTrue(proc.killed)
+        self.assertEqual(scheduler._workers, [])
+        self.assertEqual(scheduler.drain_completed()["checks"], [])
 
     def test_tcp_collector_success_and_failures(self):
         fake_sock = _FakeSocket()

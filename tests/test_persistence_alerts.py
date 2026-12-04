@@ -313,6 +313,30 @@ class TestPersistenceAndAlerts(unittest.TestCase):
         self.assertEqual(main.main(["--events", "0"]), 1)
         self.assertEqual(main.main(["--events", "5"]), 1)
 
+    def test_sqlite_quota_includes_events_and_journal(self):
+        quota = 1024 * 1024
+        db = StorageDB(db_path=self.db_path, max_bytes=quota, min_free_bytes=0)
+        try:
+            event = {
+                "timestamp_epoch": 1000.0,
+                "timestamp_utc": "2026-12-04T00:00:00Z",
+                "device_id": "gw",
+                "check_type": "icmp",
+                "event_type": "alert",
+                "state": "alert",
+                "message": "X" * 4096,
+            }
+            for idx in range(160):
+                event["timestamp_epoch"] += 1
+                self.assertTrue(db.persist_active([], [event]))
+                self.assertLessEqual(db._db_and_journal_bytes(), quota)
+            counts = db.get_table_counts()
+            self.assertEqual(counts["system_metrics"], 0)
+            self.assertGreater(counts["events"], 0)
+            self.assertLess(counts["events"], 160)
+        finally:
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
