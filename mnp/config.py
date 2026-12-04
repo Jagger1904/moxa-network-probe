@@ -48,6 +48,16 @@ MIN_DB_JOURNAL_LIMIT_BYTES = 65536
 MAX_DB_JOURNAL_LIMIT_BYTES = 16777216
 MAX_PORTS_PER_DEVICE = 32
 
+VALID_WEB_HOSTS = ("127.0.0.1", "::1")
+MIN_WEB_PORT = 1024
+MAX_WEB_PORT = 65535
+MIN_WEB_MAX_CONNECTIONS = 1
+MAX_WEB_MAX_CONNECTIONS = 3
+MIN_WEB_TIMEOUT_SEC = 1.0
+MAX_WEB_TIMEOUT_SEC = 30.0
+MIN_WEB_HISTORY_POINTS = 10
+MAX_WEB_HISTORY_POINTS = 1000
+
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 ALLOWED_DEVICE_KEYS = set(
     ("id", "name", "ip", "enabled", "icmp_enabled", "tcp_ports")
@@ -75,6 +85,12 @@ DEFAULT_CONFIG = {
     "db_max_bytes": 536870912,
     "db_min_free_bytes": 20971520,
     "db_journal_limit_bytes": 1048576,
+    "web_enabled": False,
+    "web_host": "127.0.0.1",
+    "web_port": 8080,
+    "web_max_connections": 3,
+    "web_request_timeout_sec": 5.0,
+    "web_history_max_points": 1000,
     "devices": [],
 }
 
@@ -358,6 +374,38 @@ def validate_config(raw_config):
         "db_journal_limit_bytes",
         MIN_DB_JOURNAL_LIMIT_BYTES,
         MAX_DB_JOURNAL_LIMIT_BYTES,
+    )
+
+    if not isinstance(cfg["web_enabled"], bool):
+        raise ConfigError("'web_enabled' must be a boolean")
+
+    web_host = cfg["web_host"]
+    if not isinstance(web_host, STRING_TYPES) or web_host.strip() not in VALID_WEB_HOSTS:
+        raise ConfigError(
+            "'web_host' must be a loopback address (%s)" % ", ".join(VALID_WEB_HOSTS)
+        )
+    cfg["web_host"] = str(web_host.strip())
+
+    cfg["web_port"] = _validate_bounded_int(
+        cfg["web_port"], "web_port", MIN_WEB_PORT, MAX_WEB_PORT
+    )
+    cfg["web_max_connections"] = _validate_bounded_int(
+        cfg["web_max_connections"],
+        "web_max_connections",
+        MIN_WEB_MAX_CONNECTIONS,
+        MAX_WEB_MAX_CONNECTIONS,
+    )
+    cfg["web_request_timeout_sec"] = _validate_bounded_float(
+        cfg["web_request_timeout_sec"],
+        "web_request_timeout_sec",
+        MIN_WEB_TIMEOUT_SEC,
+        MAX_WEB_TIMEOUT_SEC,
+    )
+    cfg["web_history_max_points"] = _validate_bounded_int(
+        cfg["web_history_max_points"],
+        "web_history_max_points",
+        MIN_WEB_HISTORY_POINTS,
+        MAX_WEB_HISTORY_POINTS,
     )
 
     cfg["devices"] = _validate_devices(cfg["devices"])

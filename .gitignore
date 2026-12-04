@@ -19,12 +19,21 @@ runtime/
 *.db-shm
 *.sqlite
 *.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
 *.log
+*.log.[0-9]*
 *.pid
 
 # Configuration
 config/*.json
 !config/example.json
+/*.json
+/private/
 
 # Credentials
 .env

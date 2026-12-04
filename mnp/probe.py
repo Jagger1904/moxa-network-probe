@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
-"""Probe orchestrator for MNP local and active monitoring."""
+"""Probe orchestrator for MNP local, active, and web monitoring."""
 
 from __future__ import division, print_function
 
+import copy
 import logging
 import socket
+import threading
 import time
 
 from mnp import __version__
@@ -18,6 +20,7 @@ from mnp.collectors.tcp import TcpCollector
 from mnp.collectors.uptime import UptimeCollector
 from mnp.scheduler import ActiveCheckScheduler
 from mnp.storage_db import StorageDB
+from mnp.web.server import MnpWebServer
 
 logger = logging.getLogger("mnp.probe")
 
@@ -31,7 +34,7 @@ def _safe_collect(name, collector):
 
 
 class LocalProbe(object):
-    """Coordinates periodic local collection, active checks, and persistence."""
+    """Coordinates periodic collection, active checks, persistence, and web UI."""
 
     def __init__(
         self,
@@ -43,11 +46,14 @@ class LocalProbe(object):
         network_collector=None,
         scheduler=None,
         storage_db=None,
+        web_server=None,
         time_fn=None,
     ):
         self.config = config
         self.time_fn = time_fn if time_fn is not None else time.time
         self._sample_index = 0
+        self._snapshot_lock = threading.Lock()
+        self._latest_snapshot = None
 
         self.cpu = cpu_collector or CpuCollector()
         self.memory = memory_collector or MemoryCollector()
@@ -95,8 +101,28 @@ class LocalProbe(object):
                 logger.error("Failed to initialize SQLite storage: %s", exc)
                 self.storage_db = None
 
+        self.web_server = web_server
+        if self.web_server is None and config.get("web_enabled"):
+            self.web_server = MnpWebServer(
+                probe=self,
+                host=config.get("web_host", "127.0.0.1"),
+                port=config.get("web_port", 8080),
+                max_connections=config.get("web_max_connections", 3),
+                request_timeout_sec=config.get("web_request_timeout_sec", 5.0),
+            )
+
+    def get_latest_snapshot(self, keys=None):
+        """Return a thread-safe copy of the most recent collected snapshot."""
+        with self._snapshot_lock:
+            if self._latest_snapshot is None:
+                return None
+            snapshot = self._latest_snapshot
+        if keys is not None:
+            snapshot = dict((key, snapshot[key]) for key in keys if key in snapshot)
+        return copy.deepcopy(snapshot)
+
     def start(self):
-        """Start background active check scheduler and sync devices to DB."""
+        """Start scheduler, DB device sync, and embedded web server."""
         if self.storage_db is not None:
             try:
                 self.storage_db.sync_devices(
@@ -107,13 +133,25 @@ class LocalProbe(object):
                 logger.warning("Failed to sync devices to SQLite: %s", exc)
         if self.scheduler is not None:
             self.scheduler.start()
+        if self.web_server is not None:
+            self.web_server.start()
 
     def stop(self):
-        """Stop active check scheduler and close SQLite storage cleanly."""
+        """Stop web server, scheduler, and SQLite storage cleanly."""
+        if self.web_server is not None:
+            self.web_server.stop()
         if self.scheduler is not None:
             self.scheduler.stop()
         if self.storage_db is not None:
-            self.storage_db.close()
+            try:
+                if self.scheduler is not None and self._latest_snapshot is not None:
+                    active = self.scheduler.drain_completed()
+                    if not self.storage_db.persist_active(active["checks"], active["events"]):
+                        logger.warning("SQLite rejected remaining active results during shutdown")
+            except Exception as exc:
+                logger.warning("Failed to persist remaining active results: %s", exc)
+            finally:
+                self.storage_db.close()
 
     def collect_once(self):
         """Collect local snapshot, drain non-blocking active checks, and persist."""
@@ -150,6 +188,9 @@ class LocalProbe(object):
             "devices": latest_devices,
             "events": events,
         }
+
+        with self._snapshot_lock:
+            self._latest_snapshot = copy.deepcopy(snapshot)
 
         if self.storage_db is not None:
             try:

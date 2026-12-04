@@ -18,6 +18,12 @@
   "db_max_bytes": 536870912,
   "db_min_free_bytes": 20971520,
   "db_journal_limit_bytes": 1048576,
+  "web_enabled": false,
+  "web_host": "127.0.0.1",
+  "web_port": 8080,
+  "web_max_connections": 3,
+  "web_request_timeout_sec": 5,
+  "web_history_max_points": 1000,
   "devices": [
     {
       "id": "gw-lab",

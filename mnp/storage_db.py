@@ -157,6 +157,7 @@ class StorageDB(object):
         self._lock = threading.Lock()
         self._conn = None
         self._write_count = 0
+        self._table_counts_cache = (0, {})
         self._init_db()
 
     def _init_db(self):
@@ -165,18 +166,21 @@ class StorageDB(object):
         if parent and not os.path.isdir(parent):
             os.makedirs(parent)
 
-        conn = sqlite3.connect(fs_path, timeout=5.0, check_same_thread=False)
+        conn = sqlite3.connect(fs_path, timeout=0.25, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         # Configure incremental auto_vacuum before creating tables on a new DB.
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
         conn.execute("PRAGMA journal_mode = TRUNCATE")
         conn.execute("PRAGMA journal_size_limit = %d" % self.journal_limit_bytes)
         conn.execute("PRAGMA synchronous = NORMAL")
-        conn.execute("PRAGMA busy_timeout = 5000")
 
         with conn:
             for stmt in SCHEMA_STATEMENTS:
                 conn.execute(stmt)
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        # Leave room for rollback copies of pages and journal metadata.
+        self._page_limit = max(1, (self.max_bytes - 65536) // (2 * page_size + 16))
+        conn.execute("PRAGMA max_page_count = %d" % self._page_limit)
         self._conn = conn
 
     def close(self):
@@ -214,6 +218,8 @@ class StorageDB(object):
 
     def sync_devices(self, devices, now_epoch=None):
         """Store current configured device inventory."""
+        if not self._space_available():
+            return
         ts = float(now_epoch if now_epoch is not None else time.time())
         rows = [
             (
@@ -243,7 +249,7 @@ class StorageDB(object):
     def _delete_oldest_batch(self, batch_size=200):
         deleted_any = False
         with self._conn:
-            for table in TELEMETRY_TABLES:
+            for table in RETENTION_TABLES:
                 cur = self._conn.execute(
                     "DELETE FROM %s WHERE id IN ("
                     "SELECT id FROM %s ORDER BY timestamp_epoch ASC, id ASC LIMIT ?"
@@ -253,7 +259,7 @@ class StorageDB(object):
                 if cur.rowcount and cur.rowcount > 0:
                     deleted_any = True
         if deleted_any:
-            self._conn.execute("PRAGMA incremental_vacuum(200)")
+            self._conn.execute("PRAGMA incremental_vacuum(200)").fetchall()
         return deleted_any
 
     def prune_expired(self, now_epoch=None):
@@ -267,29 +273,31 @@ class StorageDB(object):
             with self._conn:
                 for table in RETENTION_TABLES:
                     cur = self._conn.execute(
-                        "DELETE FROM %s WHERE timestamp_epoch < ?" % table,
+                        "DELETE FROM %s WHERE id IN (SELECT id FROM %s "
+                        "WHERE timestamp_epoch < ? ORDER BY timestamp_epoch LIMIT 2000)"
+                        % (table, table),
                         (cutoff,),
                     )
                     if cur.rowcount and cur.rowcount > 0:
                         total_deleted += cur.rowcount
             if total_deleted > 0:
-                self._conn.execute("PRAGMA incremental_vacuum(200)")
+                self._conn.execute("PRAGMA incremental_vacuum(200)").fetchall()
         return total_deleted
 
     def enforce_storage_limits(self, batch_size=200):
-        """Trim oldest telemetry rows while DB + journal exceeds max_bytes."""
-        trimmed = 0
+        """Trim at most one batch when the DB is out of eligible free pages."""
         with self._lock:
             if self._conn is None:
                 return 0
-            while self._db_and_journal_bytes() > self.max_bytes:
-                if not self._delete_oldest_batch(batch_size=batch_size):
-                    break
-                trimmed += 1
-        return trimmed
+            pages = self._conn.execute("PRAGMA page_count").fetchone()[0]
+            free = self._conn.execute("PRAGMA freelist_count").fetchone()[0]
+            if pages >= self._page_limit and free < 8:
+                return int(self._delete_oldest_batch(batch_size=batch_size))
+            if pages > self._page_limit:
+                self._conn.execute("PRAGMA incremental_vacuum(200)").fetchall()
+            return 0
 
-    def persist_cycle(self, snapshot, active_checks=None, events=None):
-        """Persist local snapshot, active results, and events in one short transaction."""
+    def _space_available(self):
         free_bytes = self._free_disk_bytes()
         if free_bytes is not None and free_bytes < self.min_free_bytes:
             logger.warning(
@@ -298,7 +306,29 @@ class StorageDB(object):
                 self.min_free_bytes,
             )
             return False
+        with self._lock:
+            return self._conn is not None and (
+                self._conn.execute("PRAGMA page_count").fetchone()[0] <= self._page_limit
+                and self._db_and_journal_bytes() <= self.max_bytes
+            )
 
+    def persist_active(self, active_checks, events):
+        """Save remaining remote results without duplicating the local sample."""
+        if active_checks or events:
+            return self._persist(None, active_checks, events)
+        return True
+
+    def persist_cycle(self, snapshot, active_checks=None, events=None):
+        return self._persist(snapshot, active_checks, events)
+
+    def _persist(self, snapshot, active_checks, events):
+        if not self._space_available():
+            free_bytes = self._free_disk_bytes()
+            if free_bytes is None or free_bytes >= self.min_free_bytes:
+                self.enforce_storage_limits()
+            return False
+        has_snapshot = snapshot is not None
+        snapshot = snapshot or {}
         ts_epoch = float(snapshot.get("timestamp_epoch", time.time()))
         ts_utc = snapshot.get("timestamp", "")
         hostname = snapshot.get("hostname", "")
@@ -385,34 +415,36 @@ class StorageDB(object):
             for evt in (events or [])
         ]
 
+        self.enforce_storage_limits()
         with self._lock:
             if self._conn is None:
                 return False
             with self._conn:
-                self._conn.execute(
-                    "INSERT INTO system_metrics ("
-                    "timestamp_epoch, timestamp_utc, hostname, cpu_pct, cpu_status, "
-                    "mem_total_bytes, mem_used_bytes, mem_avail_bytes, mem_used_pct, "
-                    "swap_used_bytes, uptime_seconds, load_1m, load_5m, load_15m, storage_json"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        ts_epoch,
-                        ts_utc,
-                        hostname,
-                        cpu.get("usage_pct"),
-                        cpu.get("status"),
-                        mem.get("total_bytes"),
-                        mem.get("used_bytes"),
-                        mem.get("available_bytes"),
-                        mem.get("used_pct"),
-                        mem.get("swap_used_bytes"),
-                        up.get("uptime_seconds"),
-                        up.get("load_1m"),
-                        up.get("load_5m"),
-                        up.get("load_15m"),
-                        json.dumps(storage.get("paths", [])),
-                    ),
-                )
+                if has_snapshot:
+                    self._conn.execute(
+                        "INSERT INTO system_metrics ("
+                        "timestamp_epoch, timestamp_utc, hostname, cpu_pct, cpu_status, "
+                        "mem_total_bytes, mem_used_bytes, mem_avail_bytes, mem_used_pct, "
+                        "swap_used_bytes, uptime_seconds, load_1m, load_5m, load_15m, storage_json"
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            ts_epoch,
+                            ts_utc,
+                            hostname,
+                            cpu.get("usage_pct"),
+                            cpu.get("status"),
+                            mem.get("total_bytes"),
+                            mem.get("used_bytes"),
+                            mem.get("available_bytes"),
+                            mem.get("used_pct"),
+                            mem.get("swap_used_bytes"),
+                            up.get("uptime_seconds"),
+                            up.get("load_1m"),
+                            up.get("load_5m"),
+                            up.get("load_15m"),
+                            json.dumps(storage.get("paths", [])),
+                        ),
+                    )
                 if iface_rows:
                     self._conn.executemany(
                         "INSERT INTO interface_metrics ("
@@ -452,8 +484,6 @@ class StorageDB(object):
         if self._write_count % self.maintenance_every == 0:
             self.prune_expired(now_epoch=ts_epoch)
             self.enforce_storage_limits()
-        elif self._db_and_journal_bytes() > self.max_bytes:
-            self.enforce_storage_limits()
 
         return True
 
@@ -481,3 +511,97 @@ class StorageDB(object):
                 row = self._conn.execute("SELECT COUNT(*) FROM %s" % table).fetchone()
                 counts[table] = int(row[0])
         return counts
+
+    def get_cached_table_counts(self):
+        """Refresh counts at most once per minute with bounded SQLite work."""
+        now = time.time()
+        if now - self._table_counts_cache[0] < 60 or not self._lock.acquire(False):
+            return self._table_counts_cache[1]
+        try:
+            if self._conn is None or now - self._table_counts_cache[0] < 60:
+                return self._table_counts_cache[1]
+            deadline = now + 0.05
+            self._conn.set_progress_handler(lambda: time.time() >= deadline, 1000)
+            try:
+                counts = dict((table, self._conn.execute(
+                    "SELECT COUNT(*) FROM %s" % table
+                ).fetchone()[0]) for table in ("devices",) + RETENTION_TABLES)
+            except sqlite3.OperationalError:
+                counts = self._table_counts_cache[1]
+            finally:
+                self._conn.set_progress_handler(None, 0)
+            self._table_counts_cache = (now, counts)
+            return counts
+        finally:
+            self._lock.release()
+
+    def _history(self, table, keys, since_epoch, until_epoch, max_points,
+                 series_key=None, series_value=None, utc=False):
+        """Aggregate in SQLite before transferring a bounded set of points."""
+        cap = max(1, min(1000, int(max_points)))
+        span = max(float(until_epoch) - float(since_epoch), 0.001)
+        bucket_size = span / cap
+        select_series = series_key + ", " if series_key else ""
+        group_series = series_key + ", " if series_key else ""
+        utc_column = ", MAX(timestamp_utc) AS timestamp_utc" if utc else ""
+        fields = ", ".join("ROUND(AVG(%s), 2) AS %s" % (key, key) for key in keys)
+        where = "timestamp_epoch >= ? AND timestamp_epoch <= ?"
+        params = [cap - 1, float(since_epoch), bucket_size, since_epoch, until_epoch]
+        if series_value is not None:
+            where += " AND %s = ?" % series_key
+            params.append(series_value)
+        params.append(1000)
+        query = (
+            "SELECT %sMIN(?, CAST((timestamp_epoch - ?) / ? AS INTEGER)) AS bucket, "
+            "ROUND(AVG(timestamp_epoch), 3) AS timestamp_epoch, COUNT(*) AS samples%s, %s "
+            "FROM %s WHERE %s GROUP BY %sbucket "
+            "ORDER BY bucket, timestamp_epoch LIMIT ?"
+        ) % (select_series, utc_column, fields, table, where, group_series)
+
+        with self._lock:
+            if self._conn is None:
+                return {} if series_key else []
+            deadline = time.time() + 0.5
+            remaining = [2000]
+
+            def stop_query():
+                remaining[0] -= 1
+                return remaining[0] <= 0 or time.time() >= deadline
+
+            self._conn.set_progress_handler(stop_query, 1000)
+            try:
+                rows = self._conn.execute(query, params).fetchall()
+            finally:
+                self._conn.set_progress_handler(None, 0)
+
+        points = []
+        grouped = {}
+        for row in rows:
+            point = dict(row)
+            del point["bucket"]
+            if series_key:
+                name = point.pop(series_key)
+                grouped.setdefault(name, []).append(point)
+            else:
+                points.append(point)
+        return grouped if series_key else points
+
+    def get_system_history(self, since_epoch, until_epoch, max_points=1000):
+        return self._history(
+            "system_metrics",
+            ("cpu_pct", "mem_used_pct", "mem_used_bytes", "mem_total_bytes", "load_1m"),
+            since_epoch, until_epoch, max_points, utc=True,
+        )
+
+    def get_interface_history(self, since_epoch, until_epoch, iface=None, max_points=1000):
+        return self._history(
+            "interface_metrics",
+            ("rx_bytes_per_sec", "tx_bytes_per_sec", "rx_errors", "tx_errors", "rx_drop", "tx_drop"),
+            since_epoch, until_epoch, max_points, "iface", iface,
+        )
+
+    def get_icmp_history(self, since_epoch, until_epoch, device_id=None, max_points=1000):
+        return self._history(
+            "icmp_results", ("reachable", "loss_pct", "rtt_avg_ms"),
+            since_epoch, until_epoch, max_points, "device_id", device_id,
+        )

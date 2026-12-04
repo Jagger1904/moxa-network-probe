@@ -109,11 +109,25 @@ class IcmpCollector(object):
             )
         self.popen_fn = popen_fn if popen_fn is not None else subprocess.Popen
         self.time_fn = time_fn if time_fn is not None else monotonic_time
+        self.stop_event = None
 
     def _build_command(self, ip):
         binary = "ping6" if ":" in ip else "ping"
         wait_sec = max(1, int(math.ceil(self.timeout_sec)))
-        return [binary, "-n", "-c", str(self.count), "-W", str(wait_sec), str(ip)]
+        return [binary, "-n", "-q", "-c", str(self.count), "-W", str(wait_sec), str(ip)]
+
+    def _stop_process(self, proc):
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        time.sleep(0.05)
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        proc.communicate()
 
     def check(self, ip):
         """Run an ICMP ping check against a validated IP address."""
@@ -158,38 +172,40 @@ class IcmpCollector(object):
                 "error": str(exc),
             }
 
-        deadline = float(self.time_fn()) + self.process_timeout_sec
         timed_out = False
+        cancelled = False
 
-        while proc.poll() is None:
-            if float(self.time_fn()) >= deadline:
-                timed_out = True
-                break
-            time.sleep(0.05)
-
-        if timed_out:
-            try:
-                proc.terminate()
+        try:
+            deadline = float(self.time_fn()) + self.process_timeout_sec
+            while proc.poll() is None:
+                if self.stop_event is not None and self.stop_event.is_set():
+                    cancelled = True
+                    break
+                if float(self.time_fn()) >= deadline:
+                    timed_out = True
+                    break
                 time.sleep(0.05)
-                if proc.poll() is None:
-                    proc.kill()
-            except OSError:
-                pass
+        except BaseException:
+            self._stop_process(proc)
+            raise
+
+        if timed_out or cancelled:
             try:
-                proc.communicate()
-            except Exception:
-                pass
+                self._stop_process(proc)
+            except (IOError, OSError) as exc:
+                logger.warning("Failed to clean up ping process: %s", exc)
             return {
                 "reachable": False,
-                "status": "timeout",
-                "internal_error": False,
-                "tx_packets": self.count,
-                "rx_packets": 0,
-                "loss_pct": 100.0,
+                "status": "cancelled" if cancelled else "timeout",
+                "internal_error": cancelled,
+                "tx_packets": None,
+                "rx_packets": None,
+                "loss_pct": None,
                 "rtt_min_ms": None,
                 "rtt_avg_ms": None,
                 "rtt_max_ms": None,
-                "error": "ICMP ping timed out after %.1fs" % self.process_timeout_sec,
+                "error": ("ICMP check cancelled" if cancelled else
+                          "ICMP ping timed out after %.1fs" % self.process_timeout_sec),
             }
 
         try:

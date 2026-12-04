@@ -28,6 +28,13 @@ Ninguna por el momento.
 - **Dependencia de binario externo `ping` / `ping6`**: El monitoreo ICMP invoca `ping` (o `ping6` para IPv6) de `iputils-ping` con `LC_ALL=C` y argumentos validados; en plataformas sin ese formato (como Windows), el parser reportará salida no reconocida o error de ejecución.
 - **Pendiente de validación en MOXA para v0.2**: Las pruebas unitarias de v0.2 (ICMP, TCP, concurrencia, alertas y persistencia SQLite) se ejecutaron en Windows sobre Python 3.14.3 con fixtures simulados; queda pendiente validar en el MOXA UC-8162 con Python 2.7.3, SQLite 3.7.13 y `ping` de Debian 7.8.
 
+## Limitaciones técnicas y observaciones de v0.3
+
+- **Autenticación propia pendiente**: Python 2.7.3 no incluye `hashlib.pbkdf2_hmac` (introducido en 2.7.8) ni `hmac.compare_digest` (introducido en 2.7.7). Para evitar mecanismos débiles o criptografía improvisada, el servidor web de v0.3 permanece restringido a direcciones loopback (`127.0.0.1` / `::1`) y el acceso remoto se realiza exclusivamente mediante túnel SSH.
+- **Edición de configuración desde la web**: La sección de configuración del dashboard es de solo lectura en v0.3 para mantener baja la superficie de ataque y la complejidad.
+- **Límite de 3 conexiones HTTP concurrentes**: El servidor HTTP rechaza con `503 Service Unavailable` solicitudes simultáneas por encima de `web_max_connections` (máximo 3), y el frontend limita sus peticiones en paralelo a 2 para evitar saturación.
+- **Pendiente de validación en MOXA para v0.2 y v0.3**: Las pruebas unitarias de v0.2 y v0.3 se ejecutaron en Windows sobre Python 3.14.3 con fixtures y solicitudes locales; queda pendiente validar consumo de RAM/CPU y ejecución bajo Python 2.7.3, SQLite 3.7.13 y Linux 3.2 en el MOXA UC-8162.
+
 ## Problemas detectados
 
-Sin fallos bloqueantes en v0.1.0 durante la validación de corta duración sobre hardware real MOXA UC-8162 (Debian 7.8, Linux 3.2, Python 2.7.3). Validación de v0.2.0 sobre hardware real pendiente.
+Sin fallos bloqueantes en v0.1.0 durante la validación de corta duración sobre hardware real MOXA UC-8162 (Debian 7.8, Linux 3.2, Python 2.7.3). Validación en hardware real de v0.2.0 y v0.3.0 pendiente.

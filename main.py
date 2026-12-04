@@ -65,6 +65,26 @@ def build_parser():
         help="Optional SQLite database path outside the repository",
     )
     parser.add_argument(
+        "--web",
+        dest="web_enabled",
+        action="store_true",
+        default=None,
+        help="Enable embedded loopback HTTP dashboard and REST API",
+    )
+    parser.add_argument(
+        "--web-host",
+        dest="web_host",
+        default=None,
+        help="Loopback address for web server (127.0.0.1 or ::1)",
+    )
+    parser.add_argument(
+        "--web-port",
+        dest="web_port",
+        type=int,
+        default=None,
+        help="TCP port for embedded web server (1024..65535)",
+    )
+    parser.add_argument(
         "--events",
         dest="events_limit",
         nargs="?",
@@ -138,6 +158,12 @@ def main(argv=None):
             overrides["output_format"] = args.output_format
         if args.db_path is not None:
             overrides["db_path"] = args.db_path
+        if args.web_enabled is not None:
+            overrides["web_enabled"] = True
+        if args.web_host is not None:
+            overrides["web_host"] = args.web_host
+        if args.web_port is not None:
+            overrides["web_port"] = args.web_port
         if args.log_file is not None:
             overrides["log_file"] = args.log_file
         if args.log_level is not None:
@@ -171,14 +197,21 @@ def main(argv=None):
     max_samples = 1 if args.once else args.count
     probe = LocalProbe(cfg)
     if hasattr(probe, "start"):
-        probe.start()
+        try:
+            probe.start()
+        except (IOError, OSError) as exc:
+            logger.error("Failed to start probe services: %s", exc)
+            if hasattr(probe, "stop"):
+                probe.stop()
+            return 1
 
     logger.info(
-        "Starting MNP v%s (interval=%ss, active_interval=%ss, devices=%d, format=%s)",
+        "Starting MNP v%s (interval=%ss, active_interval=%ss, devices=%d, web=%s, format=%s)",
         __version__,
         cfg["interval_sec"],
         cfg["active_interval_sec"],
         len([d for d in cfg.get("devices", []) if d.get("enabled", True)]),
+        ("%s:%d" % (cfg["web_host"], cfg["web_port"])) if cfg["web_enabled"] else "off",
         cfg["output_format"],
     )
 

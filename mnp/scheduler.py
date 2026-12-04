@@ -47,6 +47,9 @@ class ActiveCheckScheduler(object):
         self._queue = queue_mod.Queue(maxsize=queue_cap)
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        for collector in (self.icmp_collector, self.tcp_collector):
+            if hasattr(collector, "stop_event"):
+                collector.stop_event = self._stop_event
         self._workers = []
         self._in_flight = set()
         self._completed_checks = []
@@ -90,8 +93,10 @@ class ActiveCheckScheduler(object):
         for worker in self._workers:
             remaining = max(0.05, deadline - float(self.mono_time_fn()))
             worker.join(remaining)
-        self._workers = []
-        self._started = False
+        self._workers = [worker for worker in self._workers if worker.is_alive()]
+        self._started = bool(self._workers)
+        if self._started:
+            logger.warning("Active workers still finishing after shutdown deadline")
 
     def maybe_schedule(self, force=False):
         """Enqueue enabled devices when active_interval_sec has elapsed."""
@@ -140,6 +145,8 @@ class ActiveCheckScheduler(object):
 
         if dev.get("icmp_enabled", True):
             icmp_result = self.icmp_collector.check(ip)
+            if icmp_result.get("status") == "cancelled":
+                return None, []
             with self._lock:
                 evt = self.alert_manager.record_result(
                     device_id=dev_id,
@@ -161,6 +168,8 @@ class ActiveCheckScheduler(object):
             if self._stop_event.is_set():
                 break
             tcp_res = self.tcp_collector.check(ip, port)
+            if tcp_res.get("status") == "cancelled":
+                break
             tcp_results.append(tcp_res)
             with self._lock:
                 evt = self.alert_manager.record_result(
@@ -204,6 +213,8 @@ class ActiveCheckScheduler(object):
             dev_id = dev["id"]
             try:
                 record, events = self.run_device_check(dev)
+                if record is None:
+                    continue
                 with self._lock:
                     self._latest_by_device[dev_id] = record
                     self._completed_checks.append(record)

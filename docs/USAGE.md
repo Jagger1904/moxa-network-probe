@@ -1,6 +1,13 @@
-# Guía de ejecución — MNP v0.2 (Monitoreo local, activo y persistencia)
+# Guía de ejecución — MNP v0.3.0 (Monitoreo, persistencia y dashboard web)
 
-Esta guía describe cómo ejecutar **Moxa Network Probe (MNP) v0.2** y sus pruebas unitarias sin privilegios de `root` ni dependencias externas.
+Esta guía describe cómo ejecutar **Moxa Network Probe (MNP) v0.3.0**, su servidor web integrado en loopback y sus pruebas unitarias sin privilegios de `root` ni dependencias externas.
+
+## Arquitectura resumida
+
+- **Recolectores locales (`mnp/collectors/`)**: Lectura de `/proc/stat`, `/proc/meminfo`, `os.statvfs()`, `/proc/uptime`, `/proc/loadavg`, `/proc/net/dev` y `/sys/class/net`.
+- **Monitoreo activo (`mnp/collectors/icmp.py`, `tcp.py`, `mnp/scheduler.py`, `mnp/alerts.py`)**: Sondeos `ping`/`ping6` y TCP en hasta 4 trabajadores acotados, sin bloquear el ciclo local, con alertas tras 3 fallos consecutivos y recuperación.
+- **Persistencia (`mnp/storage_db.py`)**: SQLite 3.7.13 fuera del repositorio con escritor único serializado, retención de 30 días, cuota máxima y control de espacio libre.
+- **Interfaz web (`mnp/web/`)**: Servidor HTTP de biblioteca estándar en `127.0.0.1:8080` (máximo 3 conexiones concurrentes), API REST de solo lectura (`/api/*`) y dashboard oscuro sin frameworks ni recursos externos.
 
 ## Requisitos
 
@@ -10,28 +17,56 @@ Esta guía describe cómo ejecutar **Moxa Network Probe (MNP) v0.2** y sus prueb
 
 ## Ejecución rápida
 
-Desde el directorio raíz del repositorio:
-
 ```sh
-# Monitoreo local por defecto
+# Consola + monitoreo local (sin servidor web)
 python main.py
 
-# Usar configuración JSON con dispositivos y base SQLite fuera del repositorio
+# Usar configuración JSON con dispositivos y SQLite fuera del repositorio
 python main.py --config /var/tmp/mnp-config.json
 
-# Especificar base SQLite por línea de comandos
-python main.py --db-path /var/tmp/mnp.db --interval 5 --format both
+# Habilitar servidor web local en 127.0.0.1:8080 junto con el monitoreo
+python main.py --config /var/tmp/mnp-config.json --web
 
-# Consultar los últimos 20 eventos almacenados en SQLite y salir
+# Especificar puerto web alternativo (siempre en loopback 127.0.0.1 o ::1)
+python main.py --config /var/tmp/mnp-config.json --web --web-port 8081
+
+# Consultar últimos 20 eventos almacenados en SQLite y salir
 python main.py --config /var/tmp/mnp-config.json --events 20
-python main.py --db-path /var/tmp/mnp.db --events 10 --format json
 ```
 
-Para detener la ejecución de forma limpia en modo continuo, presione `Ctrl+C` (`SIGINT`) o envíe `SIGTERM`.
+Para detener tanto el monitoreo como el servidor web de forma limpia, presione `Ctrl+C` (`SIGINT`) o envíe `SIGTERM`.
+
+## Acceso mediante túnel SSH
+
+Por seguridad, en Python 2.7.3 el servidor HTTP está restringido a loopback (`127.0.0.1` o `::1`) y no expone el puerto en las interfaces Ethernet. Para abrir el dashboard desde su equipo de trabajo:
+
+```sh
+ssh -N -L 8080:127.0.0.1:8080 <usuario>@<ip-del-moxa>
+```
+
+Luego abra en el navegador local:
+
+```text
+http://127.0.0.1:8080/
+```
+
+El servidor está desactivado por defecto. La autenticación y las sesiones de la
+aplicación siguen pendientes. El túnel autentica el acceso SSH y cualquier
+proceso con acceso al puerto loopback puede consultar la API. Habilite el
+dashboard solo en entornos donde confíe en esos procesos.
+
+## Endpoints de la API REST (solo GET)
+
+- `GET /api/status`: Versión, estado general, resumen de dispositivos/servicios, conteos de tablas y configuración operativa no sensible.
+- `GET /api/system`: Últimas métricas de CPU, RAM, almacenamiento, uptime y carga.
+- `GET /api/interfaces`: Estado de enlace, tasas RX/TX y contadores acumulados por interfaz.
+- `GET /api/devices`: Inventario registrado y estado ICMP/TCP diferenciado (`available`, `unavailable`, `error`, `no_data`, `disabled`).
+- `GET /api/history?range=15m|1h|24h&limit=1000&iface=...&device_id=...`: Historial agregado en SQLite. Tiene un máximo de 1000 puntos por conjunto (sistema, interfaces e ICMP) y un presupuesto de ejecución por consulta. Use un rango menor o un filtro si se agota el presupuesto.
+- `GET /api/events?limit=50`: Últimos eventos de alerta y recuperación ordenados descendentemente (`1..200`).
 
 ## Configuración JSON
 
-Puede tomar [config/example.json](../config/example.json) como base y copiarlo fuera del repositorio (por ejemplo a `/var/tmp/mnp-config.json`):
+Tome [config/example.json](../config/example.json) como base y guárdelo fuera del repositorio (p. ej. `/var/tmp/mnp-config.json`):
 
 ```json
 {
@@ -54,6 +89,12 @@ Puede tomar [config/example.json](../config/example.json) como base y copiarlo f
   "db_max_bytes": 536870912,
   "db_min_free_bytes": 20971520,
   "db_journal_limit_bytes": 1048576,
+  "web_enabled": false,
+  "web_host": "127.0.0.1",
+  "web_port": 8080,
+  "web_max_connections": 3,
+  "web_request_timeout_sec": 5,
+  "web_history_max_points": 1000,
   "devices": [
     {
       "id": "gw-lab",
@@ -67,44 +108,26 @@ Puede tomar [config/example.json](../config/example.json) como base y copiarlo f
 }
 ```
 
-### Parámetros locales y de logging (v0.1)
+### Parámetros del servidor web (v0.3)
 
-- `interval_sec`: Intervalo de muestreo local en segundos (`0.5` a `3600.0`).
-- `storage_paths`: Lista no vacía de puntos de montaje para `os.statvfs()`.
-- `interfaces`: Lista de interfaces Ethernet (`[]` descubre las de `/proc/net/dev`).
-- `output_format`: `"console"`, `"json"` o `"both"`.
-- `log_level`: `"DEBUG"`, `"INFO"`, `"WARNING"`, `"ERROR"` o `"CRITICAL"`.
-- `log_file`: Ruta de log rotativo fuera del repositorio Git o `null`.
-- `log_max_bytes`: Umbral de rotación (`1024` a `1048576` bytes).
-- `log_backup_count`: Respaldos históricos (`1` a `20` con `log_file`, `0` permitido solo en `stderr`).
+- `web_enabled`: `true` o `false` (también puede activarse con `--web`).
+- `web_host`: Dirección loopback permitida (`"127.0.0.1"` o `"::1"`).
+- `web_port`: Puerto TCP no privilegiado (`1024` a `65535`, defecto `8080`).
+- `web_max_connections`: Conexiones HTTP concurrentes máximas (`1` a `3`, defecto `3`).
+- `web_request_timeout_sec`: Plazo total para leer la línea inicial y las cabeceras (`1.0` a `30.0` segundos, defecto `5.0`). Se admiten hasta 2048 bytes de línea inicial, 8192 bytes de cabeceras y 64 líneas de cabecera.
+- `web_history_max_points`: Puntos máximos por serie en `/api/history` (`10` a `1000`, defecto `1000`).
 
-### Parámetros de monitoreo activo y persistencia (v0.2)
+## Datos privados y cuota SQLite
 
-- `active_interval_sec`: Intervalo entre comprobaciones remotas en segundos (`1.0` a `3600.0`, defecto `30.0`).
-- `icmp_count`: Paquetes por comprobación `ping` (`1` a `10`, defecto `2`).
-- `icmp_timeout_sec`: Timeout por paquete ICMP en segundos (`0.2` a `30.0`, defecto `2.0`).
-- `tcp_timeout_sec`: Timeout de conexión TCP en segundos (`0.2` a `30.0`, defecto `2.0`).
-- `max_workers`: Máximo de trabajadores concurrentes (`1` a `4`, defecto `4`).
-- `alert_failure_threshold`: Fallos consecutivos antes de emitir alerta (`1` a `20`, defecto `3`).
-- `db_path`: Ruta de la base SQLite fuera del repositorio Git, o `null` para desactivar persistencia.
-- `retention_days`: Días de retención histórica (`1` a `365`, defecto `30`).
-- `db_max_bytes`: Cuota máxima aproximada para DB + journal en bytes (defecto `536870912`, 512 MiB).
-- `db_min_free_bytes`: Espacio libre mínimo requerido en disco para escribir métricas (defecto `20971520`, 20 MiB).
-- `db_journal_limit_bytes`: Límite de tamaño de journal SQLite (`PRAGMA journal_size_limit`, defecto `1048576`).
-- `devices`: Lista de destinos autorizados registrados manualmente:
-  - `id`: Identificador único (`[A-Za-z0-9._-]`, 1..64 caracteres).
-  - `name`: Nombre descriptivo.
-  - `ip`: Dirección IPv4 o IPv6 literal válida.
-  - `enabled`: `true` o `false`.
-  - `icmp_enabled`: `true` o `false`.
-  - `tcp_ports`: Lista de puertos TCP (`1` a `65535`, máximo 32 por dispositivo).
+Guarde configuraciones privadas, bases, archivos auxiliares y logs fuera del
+repositorio en un directorio accesible solo para el usuario del monitor. Use
+datos sintéticos o redacte nombres, direcciones, puertos, rutas y mensajes
+antes de publicar salidas de consola, JSON o eventos.
 
-## Comportamiento de alertas y almacenamiento
-
-- Las comprobaciones remotas se ejecutan en segundo plano (máximo 4 trabajadores) sin bloquear el monitoreo local y sin superponer comprobaciones de un mismo dispositivo.
-- ICMP y cada puerto TCP mantienen contadores independientes; se genera una alerta (`alert`) al alcanzar `alert_failure_threshold` fallos consecutivos y recuperación (`recovery`) al volver a responder, sin repetir eventos en estado estable.
-- Los errores internos de ejecución (p. ej., fallo al lanzar `ping`) no generan alertas falsas de desconexión del dispositivo.
-- Una falta de respuesta ICMP indica ausencia de respuesta al sondeo, no que el equipo esté apagado.
+La cuota reserva espacio para el journal y limita las páginas de datos. La
+poda por espacio incluye eventos y se ejecuta por lotes. Una base existente
+por encima del límite de páginas puede dejar de aceptar muestras mientras se
+recupera espacio.
 
 ## Pruebas unitarias
 
