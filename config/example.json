@@ -1,0 +1,31 @@
+{
+  "interval_sec": 5,
+  "storage_paths": ["/"],
+  "interfaces": ["eth0", "eth1"],
+  "output_format": "console",
+  "log_level": "INFO",
+  "log_file": "/var/tmp/mnp.log",
+  "log_max_bytes": 1048576,
+  "log_backup_count": 3,
+  "active_interval_sec": 30,
+  "icmp_count": 2,
+  "icmp_timeout_sec": 2,
+  "tcp_timeout_sec": 2,
+  "max_workers": 4,
+  "alert_failure_threshold": 3,
+  "db_path": "/var/tmp/mnp.db",
+  "retention_days": 30,
+  "db_max_bytes": 536870912,
+  "db_min_free_bytes": 20971520,
+  "db_journal_limit_bytes": 1048576,
+  "devices": [
+    {
+      "id": "gw-lab",
+      "name": "Gateway de laboratorio",
+      "ip": "192.0.2.1",
+      "enabled": true,
+      "icmp_enabled": true,
+      "tcp_ports": [22, 80]
+    }
+  ]
+}

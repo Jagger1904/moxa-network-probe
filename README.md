@@ -64,7 +64,7 @@ Demostrar las capacidades del dispositivo MOXA UC-8162 mediante una aplicación 
 
 
 
-\- \[ ] v0.1 - Monitoreo local.
+\- \[x] v0.1 - Monitoreo local (validada en hardware real).
 
 \- \[ ] v0.2 - Monitoreo activo y persistencia.
 
@@ -96,11 +96,11 @@ Demostrar las capacidades del dispositivo MOXA UC-8162 mediante una aplicación 
 
 \## Estado
 
-
-
 Proyecto experimental en desarrollo.
 
+La versión **v0.1.0 (monitoreo local)** ha sido validada sobre hardware real **MOXA UC-8162** (Debian 7.8, Linux 3.2, Python 2.7.3) en pruebas de corta duración sin privilegios `root`. Ver resultados en [docs/VALIDATION_V0.1.md](docs/VALIDATION_V0.1.md).
 
+La versión **v0.2.0 (monitoreo activo ICMP/TCP, alertas y persistencia SQLite)** está implementada y probada con pruebas unitarias en escritorio, pendiente de validación sobre el hardware objetivo. Ver guía de ejecución y configuración en [docs/USAGE.md](docs/USAGE.md).
 
 No está destinado a entornos de producción ni a exposición directa a Internet. La plataforma objetivo utiliza software sin soporte de seguridad vigente.
 
