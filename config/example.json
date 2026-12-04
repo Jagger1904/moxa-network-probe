@@ -1,0 +1,10 @@
+{
+  "interval_sec": 5,
+  "storage_paths": ["/"],
+  "interfaces": ["eth0", "eth1"],
+  "output_format": "console",
+  "log_level": "INFO",
+  "log_file": "/var/tmp/mnp.log",
+  "log_max_bytes": 1048576,
+  "log_backup_count": 3
+}
