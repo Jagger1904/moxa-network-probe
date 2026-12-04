@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""CLI entry point for Moxa Network Probe (MNP) v0.1."""
+"""CLI entry point for Moxa Network Probe (MNP)."""
 
 from __future__ import division, print_function
 
@@ -11,14 +11,16 @@ import time
 from mnp import __version__
 from mnp.config import ConfigError, load_config, validate_config
 from mnp.logger import configure_logging
-from mnp.output import emit_snapshot
+from mnp.output import emit_events, emit_snapshot
 from mnp.probe import LocalProbe
+from mnp.storage_db import StorageDB
 
 
 def build_parser():
     """Create CLI argument parser compatible with Python 2.7.3+."""
     parser = argparse.ArgumentParser(
-        description="Moxa Network Probe (MNP) v%s - Local Monitoring" % __version__
+        description="Moxa Network Probe (MNP) v%s - Local & Active Monitoring"
+        % __version__
     )
     parser.add_argument(
         "-c",
@@ -33,7 +35,7 @@ def build_parser():
         dest="interval_sec",
         type=float,
         default=None,
-        help="Sampling interval in seconds (overrides config)",
+        help="Local sampling interval in seconds (overrides config)",
     )
     parser.add_argument(
         "-f",
@@ -55,6 +57,21 @@ def build_parser():
         "--once",
         action="store_true",
         help="Collect one sample and exit (equivalent to --count 1)",
+    )
+    parser.add_argument(
+        "--db-path",
+        dest="db_path",
+        default=None,
+        help="Optional SQLite database path outside the repository",
+    )
+    parser.add_argument(
+        "--events",
+        dest="events_limit",
+        nargs="?",
+        const=20,
+        type=int,
+        default=None,
+        help="Query recent stored events (default 20) from SQLite and exit",
     )
     parser.add_argument(
         "--log-file",
@@ -81,13 +98,35 @@ def _sleep_interruptible(seconds, stop_state):
         remaining -= sleep_slice
 
 
+def _run_events_query(cfg):
+    if not cfg.get("db_path"):
+        sys.stderr.write("Error: db_path must be configured to query events\n")
+        return 1
+    db = StorageDB(
+        db_path=cfg["db_path"],
+        retention_days=cfg.get("retention_days", 30),
+        max_bytes=cfg.get("db_max_bytes", 536870912),
+        min_free_bytes=cfg.get("db_min_free_bytes", 20971520),
+        journal_limit_bytes=cfg.get("db_journal_limit_bytes", 1048576),
+    )
+    try:
+        events = db.get_recent_events(limit=cfg["events_limit"])
+    finally:
+        db.close()
+    emit_events(events, output_format=cfg["output_format"])
+    return 0
+
+
 def main(argv=None):
-    """Run MNP v0.1 monitoring loop."""
+    """Run MNP monitoring loop or query stored events."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
     if args.count < 0:
         sys.stderr.write("Error: --count must be >= 0\n")
+        return 1
+    if args.events_limit is not None and args.events_limit < 1:
+        sys.stderr.write("Error: --events limit must be >= 1\n")
         return 1
 
     try:
@@ -97,6 +136,8 @@ def main(argv=None):
             overrides["interval_sec"] = args.interval_sec
         if args.output_format is not None:
             overrides["output_format"] = args.output_format
+        if args.db_path is not None:
+            overrides["db_path"] = args.db_path
         if args.log_file is not None:
             overrides["log_file"] = args.log_file
         if args.log_level is not None:
@@ -105,6 +146,11 @@ def main(argv=None):
     except ConfigError as exc:
         sys.stderr.write("Configuration error: %s\n" % exc)
         return 1
+
+    if args.events_limit is not None:
+        cfg_query = dict(cfg)
+        cfg_query["events_limit"] = args.events_limit
+        return _run_events_query(cfg_query)
 
     logger = configure_logging(
         level_name=cfg["log_level"],
@@ -124,10 +170,15 @@ def main(argv=None):
 
     max_samples = 1 if args.once else args.count
     probe = LocalProbe(cfg)
+    if hasattr(probe, "start"):
+        probe.start()
+
     logger.info(
-        "Starting MNP v%s (interval=%ss, format=%s)",
+        "Starting MNP v%s (interval=%ss, active_interval=%ss, devices=%d, format=%s)",
         __version__,
         cfg["interval_sec"],
+        cfg["active_interval_sec"],
+        len([d for d in cfg.get("devices", []) if d.get("enabled", True)]),
         cfg["output_format"],
     )
 
@@ -144,6 +195,9 @@ def main(argv=None):
             _sleep_interruptible(cfg["interval_sec"], stop_state)
     except KeyboardInterrupt:
         stop_state["stop"] = True
+    finally:
+        if hasattr(probe, "stop"):
+            probe.stop()
 
     logger.info("Stopping MNP cleanly after %d sample(s)", samples_taken)
     return 0

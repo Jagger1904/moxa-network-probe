@@ -176,7 +176,87 @@ def format_console(snapshot):
                 )
             )
 
+    devices = snapshot.get("devices", [])
+    for dev in devices:
+        dev_name = dev.get("name", dev.get("device_id", "?"))
+        ip = dev.get("ip", "?")
+        parts = []
+        icmp = dev.get("icmp")
+        if icmp is not None:
+            if icmp.get("reachable"):
+                avg_ms = icmp.get("rtt_avg_ms")
+                rtt_str = ("%.2fms" % avg_ms) if avg_ms is not None else "n/a"
+                parts.append(
+                    "ICMP=ok(loss=%.0f%%,avg=%s)"
+                    % (icmp.get("loss_pct", 0.0), rtt_str)
+                )
+            else:
+                parts.append("ICMP=%s" % icmp.get("status", "unavailable"))
+        tcp_list = dev.get("tcp", [])
+        if tcp_list:
+            tcp_parts = []
+            for tcp in tcp_list:
+                port = tcp.get("port")
+                if tcp.get("available"):
+                    lat = tcp.get("latency_ms")
+                    lat_str = ("%.1fms" % lat) if lat is not None else "ok"
+                    tcp_parts.append("%s:ok(%s)" % (port, lat_str))
+                else:
+                    tcp_parts.append("%s:%s" % (port, tcp.get("status", "fail")))
+            parts.append("TCP=[" + ", ".join(tcp_parts) + "]")
+        summary = " ".join(parts) if parts else "no checks"
+        lines.append("  Device [%s | %s]: %s" % (dev_name, ip, summary))
+
+    events = snapshot.get("events", [])
+    for evt in events:
+        lines.append(
+            "  Event [%s]: %s"
+            % (evt.get("event_type", "info").upper(), evt.get("message", ""))
+        )
+
     return "\n".join(lines)
+
+
+def format_events_console(events):
+    """Format stored events list for CLI query output."""
+    if not events:
+        return "No events recorded."
+    lines = []
+    for evt in events:
+        port = evt.get("port")
+        target = (
+            "%s:%s" % (evt.get("check_type"), port)
+            if port is not None
+            else str(evt.get("check_type"))
+        )
+        lines.append(
+            "[%s] %-8s | %s (%s) | %s | %s"
+            % (
+                evt.get("timestamp_utc", ""),
+                str(evt.get("event_type", "")).upper(),
+                evt.get("device_id", ""),
+                evt.get("ip", ""),
+                target,
+                evt.get("message", ""),
+            )
+        )
+    return "\n".join(lines)
+
+
+def emit_events(events, output_format="console", stream=None):
+    """Write stored events to the target stream."""
+    out = stream if stream is not None else sys.stdout
+    fmt = str(output_format).lower()
+    if fmt in ("console", "both"):
+        text = format_events_console(events) + "\n"
+        if sys.version_info[0] == 2 and out is sys.stdout and not isinstance(text, bytes):
+            text = text.encode(out.encoding or "utf-8", "backslashreplace")
+        out.write(text)
+    if fmt in ("json", "both"):
+        out.write(json.dumps(events, sort_keys=True) + "\n")
+    if fmt not in ("console", "json", "both"):
+        raise ValueError("Unsupported output_format: %s" % output_format)
+    out.flush()
 
 
 def emit_snapshot(snapshot, output_format="console", stream=None):
